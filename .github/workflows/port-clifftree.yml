@@ -69,7 +69,9 @@ jobs:
           jar_path = pathlib.Path(sys.argv[1])
           carry = pathlib.Path(sys.argv[2])
           prefix = "data/clifftree/worldgen/placed_feature/"
+          tag_prefix = "data/clifftree/tags/worldgen/biome/"
           restored = 0
+          restored_tags = 0
           sequence_count = 0
           weighted_count = 0
 
@@ -118,8 +120,30 @@ jobs:
                   )
                   restored += 1
 
+              # Restore original biome tags too. The carry converter omitted
+              # this 26.3 tag registry entry, although placed features still
+              # depend on it during biome/worldgen validation.
+              tag_names = [
+                  name for name in archive.namelist()
+                  if name.startswith(tag_prefix) and name.endswith(".json")
+              ]
+              required_tag = tag_prefix + "allows_ore_stone_patches.json"
+              if required_tag not in tag_names:
+                  raise SystemExit(f"Required source biome tag missing: {required_tag}")
+              for name in tag_names:
+                  raw = archive.read(name)
+                  try:
+                      json.loads(raw.decode("utf-8"))
+                  except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                      raise SystemExit(f"Invalid source biome tag {name}: {exc}")
+                  target = carry / name
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(raw)
+                  restored_tags += 1
+
           print(
               f"Restored {restored} original placed_feature files; "
+              f"restored {restored_tags} original biome tag files; "
               f"validated {sequence_count} sequence nodes; "
               f"normalized {weighted_count} Lithostitched weighted selectors."
           )
