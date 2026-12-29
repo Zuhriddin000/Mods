@@ -55,40 +55,74 @@ jobs:
           test -f "$OUT/check.json"
           test -f "$OUT/carry/sunrise-mod.toml"
 
-          # CliffTree ships placement-only sequence features without the
-          # required features array. Preserve placement records while making
-          # the sequence explicitly empty; Java-side population is not ported.
-          python3 - "$OUT/carry/data" <<'PY'
+          # The port-pack legacy feature upgrader assumes 1.21.1's configured
+          # feature shape. CliffTree is already a 26.3 mod, so that upgrader
+          # accidentally stripped features from inline 26.3 sequence nodes.
+          # Restore original 26.3 placed-feature JSON from the input JAR,
+          # while retaining the carry's other asset/data conversions.
+          python3 - "$JAR" "$OUT/carry" <<'PY'
           import json
           import pathlib
           import sys
+          import zipfile
 
-          root = pathlib.Path(sys.argv[1])
-          fixed = []
-          for path in root.rglob("*.json"):
-              rel = "/" + path.relative_to(root).as_posix() + "/"
-              if "/worldgen/placed_feature/" not in rel:
-                  continue
-              try:
-                  data = json.loads(path.read_text(encoding="utf-8"))
-              except (OSError, json.JSONDecodeError):
-                  continue
-              feature = data.get("feature") if isinstance(data, dict) else None
-              if (
-                  isinstance(feature, dict)
-                  and feature.get("type") in ("sequence", "minecraft:sequence")
-                  and "features" not in feature
-              ):
-                  feature["features"] = []
-                  path.write_text(
-                      json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+          jar_path = pathlib.Path(sys.argv[1])
+          carry = pathlib.Path(sys.argv[2])
+          prefix = "data/clifftree/worldgen/placed_feature/"
+          restored = 0
+          sequence_count = 0
+          weighted_count = 0
+
+          def normalize(node):
+              global sequence_count, weighted_count
+              if isinstance(node, dict):
+                  kind = node.get("type")
+                  if kind in ("sequence", "minecraft:sequence"):
+                      sequence_count += 1
+                      members = node.get("features")
+                      if not isinstance(members, list) or not members:
+                          raise ValueError("sequence must contain a non-empty features array")
+                  if kind == "lithostitched:weighted_selector":
+                      members = node.get("features")
+                      if isinstance(members, list):
+                          for i, member in enumerate(members):
+                              if not isinstance(member, dict) or "data" not in member or "weight" not in member:
+                                  members[i] = {"data": member, "weight": 1}
+                      node["type"] = "minecraft:weighted_random_selector"
+                      weighted_count += 1
+                  for value in list(node.values()):
+                      normalize(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      normalize(value)
+
+          with zipfile.ZipFile(jar_path) as archive:
+              names = [
+                  name for name in archive.namelist()
+                  if name.startswith(prefix) and name.endswith(".json")
+              ]
+              if not names:
+                  raise SystemExit("No CliffTree placed_feature JSON files found in input JAR.")
+              for name in names:
+                  raw = archive.read(name)
+                  try:
+                      document = json.loads(raw.decode("utf-8"))
+                  except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                      raise SystemExit(f"Invalid source JSON {name}: {exc}")
+                  normalize(document)
+                  target = carry / name
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_text(
+                      json.dumps(document, ensure_ascii=False, indent=2) + "\n",
                       encoding="utf-8",
                   )
-                  fixed.append(path.relative_to(root).as_posix())
+                  restored += 1
 
-          print(f"Normalized {len(fixed)} empty sequence placed features.")
-          for item in fixed:
-              print(f"  {item}")
+          print(
+              f"Restored {restored} original placed_feature files; "
+              f"validated {sequence_count} sequence nodes; "
+              f"normalized {weighted_count} Lithostitched weighted selectors."
+          )
           PY
 
           cat >> "$OUT/carry/sunrise-mod.toml" <<'TOML'
@@ -101,7 +135,7 @@ jobs:
           license_url = "https://creativecommons.org/licenses/by-nc-sa/4.0/"
           TOML
 
-          mkdir -p "$RUNNER_TEMP/clifftree-output"
+          mkdir -p "$GITHUB_WORKSPACE/clifftree-output"
           (
             cd "$OUT/carry"
             "$PACKAGER" sunrise-mod build
@@ -109,23 +143,22 @@ jobs:
 
           SMOD="$(find "$OUT/carry/target/sunrise-mod" -maxdepth 1 -type f -name '*.smod' -print -quit)"
           test -n "$SMOD"
-          cp "$SMOD" "$RUNNER_TEMP/clifftree-output/"
-          cp "$OUT/check.json" "$RUNNER_TEMP/clifftree-output/"
-          cp "$OUT/carry-report.json" "$RUNNER_TEMP/clifftree-output/"
-          cat > "$RUNNER_TEMP/clifftree-output/PORTING-NOTES.txt" <<'NOTES'
+          cp "$SMOD" "$GITHUB_WORKSPACE/clifftree-output/"
+          cp "$OUT/check.json" "$GITHUB_WORKSPACE/clifftree-output/"
+          cp "$OUT/carry-report.json" "$GITHUB_WORKSPACE/clifftree-output/"
+          cat > "$GITHUB_WORKSPACE/clifftree-output/PORTING-NOTES.txt" <<'NOTES'
           CliffTree 4.0.4 — Starling 0.9.3 content carry preview
 
-          This package carries only data/assets accepted by Sunrise's content-mod pipeline.
-          The original Fabric Java entrypoint, ModMenu integration, and any behavior implemented
-          in Java are NOT translated by this step.
+          This package carries data/assets accepted by Sunrise's content-mod pipeline.
+          The original Fabric Java entrypoint, ModMenu integration, and Java behaviour
+          are NOT translated by this step.
 
-          Compatibility normalization:
-          26 placement-only sequence features in the carried data had no "features" array.
-          They are represented as empty sequences so the registry can decode them. This keeps
-          their placement records but does not recreate any Java-side behavior that may populate
-          those sequences; those features therefore do not place blocks.
+          The original 26.3 placed_feature JSON files are restored from the input JAR
+          after the legacy 1.21.1 feature upgrader stripped sequence feature lists.
+          Sequence nodes are validated as non-empty; Lithostitched weighted selectors
+          are rewritten to vanilla weighted_random_selector entries.
 
-          Read check.json and carry-report.json before treating the result as feature-complete.
+          Read check.json and carry-report.json before treating the result as complete.
           It still needs in-game testing on Starling 0.9.3.
 
           Attribution: CliffTree by Konci, with contributions from Apollo, MiziraGamez,
@@ -140,6 +173,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: clifftree-smod-preview
-          path: \${{ runner.temp }}/clifftree-output/
+          path: clifftree-output/
           if-no-files-found: error
           retention-days: 14
