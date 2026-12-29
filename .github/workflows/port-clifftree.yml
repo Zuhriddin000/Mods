@@ -1,0 +1,101 @@
+name: Port CliffTree to Starling .smod (preview)
+
+on:
+  push:
+    branches: [port/clifftree]
+    paths:
+      - ".github/workflows/port-clifftree.yml"
+      - "clifftree-4.0.4-fabric-26.3.jar"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  carry-content:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out mod repository
+        uses: actions/checkout@v4
+
+      - name: Check out Starling 0.9.3 porting tools
+        uses: actions/checkout@v4
+        with:
+          repository: starling-client/starling
+          ref: v0.9.3
+          path: starling
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: starling
+
+      - name: Build Starling's official porting tools
+        run: |
+          cargo build --locked --release \
+            --manifest-path starling/Cargo.toml \
+            -p sunrise-port-pack \
+            -p cargo-sunrise-mod
+
+      - name: Inspect and carry CliffTree's data into a content mod
+        shell: bash
+        run: |
+          set -euo pipefail
+          JAR="$GITHUB_WORKSPACE/clifftree-4.0.4-fabric-26.3.jar"
+          OUT="$RUNNER_TEMP/clifftree-port"
+          PORTER="$GITHUB_WORKSPACE/starling/target/release/sunrise-port-pack"
+          PACKAGER="$GITHUB_WORKSPACE/starling/target/release/cargo-sunrise-mod"
+
+          "$PORTER" check "$JAR" "$OUT" --json | tee "$OUT-check.jsonl"
+
+          test -f "$OUT/check.json"
+          test -f "$OUT/carry/sunrise-mod.toml"
+
+          cat >> "$OUT/carry/sunrise-mod.toml" <<'TOML'
+
+          # Attribution and share-alike terms for the original CliffTree content.
+          authors = ["Konci"]
+          credits = "Original CliffTree by Konci; contributors: Apollo, MiziraGamez, NovaWostra and lunarbunten. Ported data is adapted for Starling/Sunrise 0.9.3. Original source: https://github.com/Penumbra-MC/CliffTree"
+          homepage = "https://modrinth.com/project/clifftree"
+          license = "CC-BY-NC-SA-4.0"
+          license_url = "https://creativecommons.org/licenses/by-nc-sa/4.0/"
+          TOML
+
+          mkdir -p "$RUNNER_TEMP/clifftree-output"
+          (
+            cd "$OUT/carry"
+            "$PACKAGER" sunrise-mod build
+          )
+
+          SMOD="$(find "$OUT/carry/target/sunrise-mod" -maxdepth 1 -type f -name '*.smod' -print -quit)"
+          test -n "$SMOD"
+          cp "$SMOD" "$RUNNER_TEMP/clifftree-output/"
+          cp "$OUT/check.json" "$RUNNER_TEMP/clifftree-output/"
+          cp "$OUT/carry-report.json" "$RUNNER_TEMP/clifftree-output/"
+          cat > "$RUNNER_TEMP/clifftree-output/PORTING-NOTES.txt" <<'NOTES'
+          CliffTree 4.0.4 — Starling 0.9.3 content carry preview
+
+          This package carries only data/assets accepted by Sunrise's content-mod pipeline.
+          The original Fabric Java entrypoint, ModMenu integration, and any behavior implemented
+          in Java are NOT translated by this step. Read check.json and carry-report.json before
+          treating the result as feature-complete. It still needs in-game testing on Starling 0.9.3.
+
+          Attribution: CliffTree by Konci, with contributions from Apollo, MiziraGamez,
+          NovaWostra and lunarbunten.
+          Original source: https://github.com/Penumbra-MC/CliffTree
+          License: CC BY-NC-SA 4.0
+          https://creativecommons.org/licenses/by-nc-sa/4.0/
+          This adapted package must be shared under the same license and not used commercially.
+          NOTES
+
+      - name: Upload the .smod preview and port reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: clifftree-smod-preview
+          path: ${{ runner.temp }}/clifftree-output/
+          if-no-files-found: error
+          retention-days: 14
