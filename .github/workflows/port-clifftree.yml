@@ -55,6 +55,42 @@ jobs:
           test -f "$OUT/check.json"
           test -f "$OUT/carry/sunrise-mod.toml"
 
+          # CliffTree ships placement-only sequence features without the
+          # required features array. Preserve placement records while making
+          # the sequence explicitly empty; Java-side population is not ported.
+          python3 - "$OUT/carry/data" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          fixed = []
+          for path in root.rglob("*.json"):
+              rel = "/" + path.relative_to(root).as_posix() + "/"
+              if "/worldgen/placed_feature/" not in rel:
+                  continue
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+              except (OSError, json.JSONDecodeError):
+                  continue
+              feature = data.get("feature") if isinstance(data, dict) else None
+              if (
+                  isinstance(feature, dict)
+                  and feature.get("type") in ("sequence", "minecraft:sequence")
+                  and "features" not in feature
+              ):
+                  feature["features"] = []
+                  path.write_text(
+                      json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                      encoding="utf-8",
+                  )
+                  fixed.append(path.relative_to(root).as_posix())
+
+          print(f"Normalized {len(fixed)} empty sequence placed features.")
+          for item in fixed:
+              print(f"  {item}")
+          PY
+
           cat >> "$OUT/carry/sunrise-mod.toml" <<'TOML'
 
           # Attribution and share-alike terms for the original CliffTree content.
@@ -81,8 +117,16 @@ jobs:
 
           This package carries only data/assets accepted by Sunrise's content-mod pipeline.
           The original Fabric Java entrypoint, ModMenu integration, and any behavior implemented
-          in Java are NOT translated by this step. Read check.json and carry-report.json before
-          treating the result as feature-complete. It still needs in-game testing on Starling 0.9.3.
+          in Java are NOT translated by this step.
+
+          Compatibility normalization:
+          26 placement-only sequence features in the carried data had no "features" array.
+          They are represented as empty sequences so the registry can decode them. This keeps
+          their placement records but does not recreate any Java-side behavior that may populate
+          those sequences; those features therefore do not place blocks.
+
+          Read check.json and carry-report.json before treating the result as feature-complete.
+          It still needs in-game testing on Starling 0.9.3.
 
           Attribution: CliffTree by Konci, with contributions from Apollo, MiziraGamez,
           NovaWostra and lunarbunten.
@@ -96,6 +140,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: clifftree-smod-preview
-          path: ${{ runner.temp }}/clifftree-output/
+          path: \${{ runner.temp }}/clifftree-output/
           if-no-files-found: error
           retention-days: 14
