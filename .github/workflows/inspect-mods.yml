@@ -1,0 +1,25 @@
+name: Inspect mod archives (safe, read-only)
+on:
+  push:
+    branches:
+      - "port/**"
+    paths:
+      - ".github/workflows/inspect-mods.yml"
+      - "tools/inspect_mod_archives.py"
+      - "*.jar"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect archive metadata and content files
+        run: python3 tools/inspect_mod_archives.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starling-mod-inventory
+          path: port-analysis/
+          if-no-files-found: error
+          retention-days: 7
